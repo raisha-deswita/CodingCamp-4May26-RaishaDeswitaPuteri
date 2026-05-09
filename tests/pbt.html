@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PBT — To-Do Life Dashboard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; background: #f5f5f5; color: #222; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+    p.subtitle { color: #555; margin-top: 0; font-size: 0.9rem; }
+    #summary { margin: 1rem 0; font-weight: bold; font-size: 1rem; }
+    .result { border-radius: 6px; padding: 0.6rem 1rem; margin: 0.4rem 0; font-size: 0.9rem; display: flex; align-items: flex-start; gap: 0.6rem; }
+    .pass { background: #d4edda; border-left: 4px solid #28a745; }
+    .fail { background: #f8d7da; border-left: 4px solid #dc3545; }
+    .badge { font-weight: bold; min-width: 3.5rem; }
+    .detail { font-family: monospace; font-size: 0.8rem; color: #555; margin-top: 0.3rem; white-space: pre-wrap; word-break: break-all; }
+    .fail .detail { color: #721c24; }
+    #running { color: #555; font-style: italic; }
+  </style>
+</head>
+<body>
+  <h1>Property-Based Tests — To-Do Life Dashboard</h1>
+  <p class="subtitle">fast-check · 100 iterations per property · UMD bundle (file:// compatible)</p>
+  <div id="running">Running tests…</div>
+  <div id="summary" style="display:none"></div>
+  <div id="results"></div>
+
+  <!-- fast-check UMD bundle — no ES modules, works via file:// -->
+  <script src="https://cdn.jsdelivr.net/npm/fast-check@3/lib/bundle/fast-check.min.js"></script>
+
+  <script>
+  /* ============================================================
+     SECTION 1 — Minimal mocks (localStorage, DOM)
+     ============================================================ */
+
+  /** In-memory localStorage mock — reset between tests */
+  function makeLocalStorageMock() {
+    var store = {};
+    return {
+      getItem: function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+      setItem: function(k, v) { store[k] = String(v); },
+      removeItem: function(k) { delete store[k]; },
+      clear: function() { store = {}; },
+      _store: function() { return store; }
+    };
+  }
+
+  /** Minimal document.body mock for applyTheme */
+  var bodyMock = { dataset: {} };
+
+  /** Minimal document.getElementById mock — returns stub elements */
+  var domStubs = {};
+  function makeDomStub() {
+    return { textContent: '', value: '', dataset: {} };
+  }
+
+  /** Install mocks into the global scope used by the inlined functions */
+  function installMocks() {
+    window._lsMock = makeLocalStorageMock();
+    window._domStubs = {};
+    // Override localStorage
+    window._origLS = window.localStorage;
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get: function() { return window._lsMock; }
+    });
+    // Override document.getElementById
+    window._origGetById = document.getElementById.bind(document);
+    document.getElementById = function(id) {
+      if (!window._domStubs[id]) window._domStubs[id] = makeDomStub();
+      return window._domStubs[id];
+    };
+    // Override document.body.dataset for applyTheme
+    window._origBodyDataset = document.body.dataset;
+    Object.defineProperty(document.body, 'dataset', {
+      configurable: true,
+      get: function() { return window._bodyDataset || (window._bodyDataset = {}); }
+    });
+  }
+
+  function uninstallMocks() {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get: function() { return window._origLS; }
+    });
+    document.getElementById = window._origGetById;
+    Object.defineProperty(document.body, 'dataset', {
+      configurable: true,
+      get: function() { return window._origBodyDataset; }
+    });
+    window._bodyDataset = null;
+  }
+
+  /* ============================================================
+     SECTION 2 — Pure functions inlined from js/script.js
+     ============================================================ */
+
+  /* --- ID generation --- */
+  function generateId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return Date.now().toString() + Math.random().toString(36).slice(2);
+  }
+
+  /* --- Greeting --- */
+  function getGreetingPhrase(hour) {
+    if (hour >= 5 && hour <= 11) return 'Good morning';
+    if (hour >= 12 && hour <= 17) return 'Good afternoon';
+    if (hour >= 18 && hour <= 20) return 'Good evening';
+    return 'Good night';
+  }
+
+  function loadName() {
+    try { return localStorage.getItem('dashboard_name') || ''; } catch(e) { return ''; }
+  }
+
+  function saveName(name) {
+    var trimmed = name.trim();
+    try { localStorage.setItem('dashboard_name', trimmed); } catch(e) {}
+    // renderGreeting() omitted — not needed for round-trip test
+  }
+
+  /* --- Timer --- */
+  function formatTimerDisplay(totalSeconds) {
+    var mins = Math.floor(totalSeconds / 60);
+    var secs = totalSeconds % 60;
+    return String(mins).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
+  }
+
+  function loadDuration() {
+    try {
+      var raw = localStorage.getItem('dashboard_duration');
+      if (raw !== null) {
+        var parsed = parseInt(raw, 10);
+        if (!isNaN(parsed) && parsed >= 1 && parsed <= 120) return parsed;
+      }
+    } catch(e) {}
+    return 25;
+  }
+
+  /* saveDuration needs a state object and DOM stubs */
+  var testState = {
+    tasks: [], links: [], pomodoroDuration: 25, currentSort: 'default',
+    timerInterval: null, remainingSeconds: 25 * 60
+  };
+
+  function saveDuration(minutes) {
+    var errorEl = document.getElementById('timer-error');
+    var parsed = parseInt(minutes, 10);
+    if (isNaN(parsed) || parsed < 1 || parsed > 120 ||
+        String(parsed) !== String(parseInt(minutes, 10))) {
+      if (errorEl) errorEl.textContent = 'Duration must be a whole number between 1 and 120.';
+      return;
+    }
+    if (errorEl) errorEl.textContent = '';
+    try { localStorage.setItem('dashboard_duration', String(parsed)); } catch(e) {}
+    testState.pomodoroDuration = parsed;
+    // resetTimer() omitted — not needed for validation test
+  }
+
+  /* --- Tasks --- */
+  function persistTasks() {
+    try { localStorage.setItem('dashboard_tasks', JSON.stringify(testState.tasks)); } catch(e) {}
+  }
+
+  function loadTasks() {
+    try {
+      var raw = localStorage.getItem('dashboard_tasks');
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) { testState.tasks = parsed; return; }
+      }
+    } catch(e) {}
+    testState.tasks = [];
+  }
+
+  function addTask(name) {
+    var trimmed = name.trim();
+    var errorEl = document.getElementById('task-error');
+    if (!trimmed) {
+      if (errorEl) errorEl.textContent = 'Task name cannot be empty.';
+      return;
+    }
+    var lowerName = trimmed.toLowerCase();
+    var isDuplicate = testState.tasks.some(function(t) {
+      return !t.completed && t.name.toLowerCase() === lowerName;
+    });
+    if (isDuplicate) {
+      if (errorEl) errorEl.textContent = 'A task with that name already exists.';
+      return;
+    }
+    if (errorEl) errorEl.textContent = '';
+    var task = { id: generateId(), name: trimmed, completed: false, createdAt: Date.now() };
+    testState.tasks.push(task);
+    persistTasks();
+    // renderTasks() omitted — no real DOM needed
+  }
+
+  function editTask(id, newName) {
+    var trimmed = newName.trim();
+    if (!trimmed) { return; }
+    var lowerName = trimmed.toLowerCase();
+    var isDuplicate = testState.tasks.some(function(t) {
+      return t.id !== id && !t.completed && t.name.toLowerCase() === lowerName;
+    });
+    if (isDuplicate) { return; }
+    var taskIndex = testState.tasks.findIndex(function(t) { return t.id === id; });
+    if (taskIndex !== -1) {
+      testState.tasks[taskIndex].name = trimmed;
+      persistTasks();
+    }
+    // renderTasks() omitted
+  }
+
+  function getSortedTasks(order) {
+    var copy = testState.tasks.slice();
+    if (order === 'alpha') {
+      copy.sort(function(a, b) { return a.name.toLowerCase().localeCompare(b.name.toLowerCase()); });
+    } else if (order === 'completed-last') {
+      copy.sort(function(a, b) {
+        if (a.completed === b.completed) return 0;
+        return a.completed ? 1 : -1;
+      });
+    } else {
+      copy.sort(function(a, b) { return a.createdAt - b.createdAt; });
+    }
+    return copy;
+  }
+
+  /* --- Sort preference --- */
+  function saveSortPreference(option) {
+    try { localStorage.setItem('dashboard_sort', option); } catch(e) {}
+  }
+
+  function loadSortPreference() {
+    try { return localStorage.getItem('dashboard_sort') || 'default'; } catch(e) { return 'default'; }
+  }
+
+  /* --- Quick links --- */
+  function validateUrl(url) {
+    return typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
+  }
+
+  function persistLinks() {
+    try { localStorage.setItem('dashboard_links', JSON.stringify(testState.links)); } catch(e) {}
+  }
+
+  function loadLinks() {
+    try {
+      var raw = localStorage.getItem('dashboard_links');
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) { testState.links = parsed; return; }
+      }
+    } catch(e) {}
+    testState.links = [];
+  }
+
+  function addLink(label, url) {
+    var trimmedLabel = label.trim();
+    var trimmedUrl = url.trim();
+    var errorEl = document.getElementById('link-error');
+    if (!trimmedLabel) {
+      if (errorEl) errorEl.textContent = 'Link label cannot be empty.';
+      return;
+    }
+    if (!validateUrl(trimmedUrl)) {
+      if (errorEl) errorEl.textContent = 'URL must start with http:// or https://';
+      return;
+    }
+    if (errorEl) errorEl.textContent = '';
+    var link = { id: generateId(), label: trimmedLabel, url: trimmedUrl };
+    testState.links.push(link);
+    persistLinks();
+    // renderLinks() omitted
+  }
+
+  /* --- Theme --- */
+  function loadTheme() {
+    try {
+      var saved = localStorage.getItem('dashboard_theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch(e) {}
+    return 'light';
+  }
+
+  function applyTheme(theme) {
+    document.body.dataset.theme = theme;
+    try { localStorage.setItem('dashboard_theme', theme); } catch(e) {}
+    // toggle button update omitted — no real DOM needed
+  }
+
+  /* ============================================================
+     SECTION 3 — Test runner helpers
+     ============================================================ */
+
+  var results = [];
+
+  function resetTestState() {
+    testState.tasks = [];
+    testState.links = [];
+    testState.pomodoroDuration = 25;
+    testState.currentSort = 'default';
+    testState.timerInterval = null;
+    testState.remainingSeconds = 25 * 60;
+    if (window._lsMock) window._lsMock.clear();
+    if (window._bodyDataset) window._bodyDataset = {};
+    window._domStubs = {};
+  }
+
+  async function runProperty(label, arbOrFn, propFn) {
+    resetTestState();
+    try {
+      var result;
+      if (propFn === undefined) {
+        // arbOrFn is the full fc.assert call (a function)
+        result = await fc.assert(arbOrFn, { numRuns: 100 });
+      } else {
+        result = await fc.assert(
+          fc.property(arbOrFn, propFn),
+          { numRuns: 100 }
+        );
+      }
+      results.push({ label: label, pass: true });
+    } catch(err) {
+      results.push({ label: label, pass: false, detail: err.message || String(err) });
+    }
+  }
+
+  /* ============================================================
+     SECTION 4 — Property tests
+     ============================================================ */
+
+  async function runAllTests() {
+    installMocks();
+
+    var validPhrases = ['Good morning', 'Good afternoon', 'Good evening', 'Good night'];
+
+    // Feature: todo-life-dashboard, Property 1: greeting phrase covers all hours
+    await runProperty(
+      'Property 1: getGreetingPhrase covers all hours',
+      fc.integer({ min: 0, max: 23 }),
+      function(hour) {
+        var phrase = getGreetingPhrase(hour);
+        return validPhrases.indexOf(phrase) !== -1;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 2: greeting name round-trip
+    await runProperty(
+      'Property 2: greeting name round-trip',
+      fc.string({ minLength: 1 }),
+      function(name) {
+        resetTestState();
+        saveName(name);
+        var loaded = loadName();
+        return loaded === name.trim();
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 3: timer display format
+    await runProperty(
+      'Property 3: timer display format',
+      fc.integer({ min: 0, max: 7199 }),
+      function(s) {
+        var display = formatTimerDisplay(s);
+        return /^\d{2}:\d{2}$/.test(display);
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 4: timer duration validation
+    await runProperty(
+      'Property 4: timer duration validation',
+      fc.integer({ min: -1000, max: 1000 }),
+      function(d) {
+        resetTestState();
+        var prevDuration = loadDuration(); // should be 25 (default)
+        saveDuration(d);
+        var storedAfter = loadDuration();
+        var shouldAccept = (d >= 1 && d <= 120);
+        if (shouldAccept) {
+          return storedAfter === d;
+        } else {
+          return storedAfter === prevDuration;
+        }
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 5: task addition round-trip
+    await runProperty(
+      'Property 5: task addition round-trip',
+      fc.string({ minLength: 1 }).filter(function(s) { return s.trim().length > 0; }),
+      function(name) {
+        resetTestState();
+        addTask(name);
+        loadTasks();
+        return testState.tasks.some(function(t) { return t.name === name.trim(); });
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 6: whitespace task rejection
+    await runProperty(
+      'Property 6: whitespace task rejection',
+      fc.string().map(function(s) { return s.replace(/\S/g, ' '); }),
+      function(ws) {
+        resetTestState();
+        var before = testState.tasks.length;
+        addTask(ws);
+        return testState.tasks.length === before;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 7: case-insensitive duplicate rejection
+    await runProperty(
+      'Property 7: case-insensitive duplicate rejection',
+      fc.string({ minLength: 1 }).filter(function(s) { return s.trim().length > 0; }),
+      function(name) {
+        resetTestState();
+        addTask(name);
+        var before = testState.tasks.length;
+        // Try adding the same name in upper case
+        addTask(name.trim().toUpperCase());
+        // Try adding the same name in lower case
+        addTask(name.trim().toLowerCase());
+        return testState.tasks.length === before;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 8: sort does not mutate stored order
+    await runProperty(
+      'Property 8: sort does not mutate stored order',
+      fc.tuple(
+        fc.array(fc.record({
+          id: fc.string(),
+          name: fc.string(),
+          completed: fc.boolean(),
+          createdAt: fc.integer()
+        })),
+        fc.constantFrom('default', 'alpha', 'completed-last')
+      ),
+      function(tuple) {
+        var tasks = tuple[0];
+        var order = tuple[1];
+        resetTestState();
+        testState.tasks = tasks.slice(); // set state
+        var originalOrder = testState.tasks.map(function(t) { return t.id; });
+        getSortedTasks(order); // call sort
+        var afterOrder = testState.tasks.map(function(t) { return t.id; });
+        // Original array must not be mutated
+        if (originalOrder.length !== afterOrder.length) return false;
+        for (var i = 0; i < originalOrder.length; i++) {
+          if (originalOrder[i] !== afterOrder[i]) return false;
+        }
+        return true;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 9: sort preference round-trip
+    await runProperty(
+      'Property 9: sort preference round-trip',
+      fc.constantFrom('default', 'alpha', 'completed-last'),
+      function(option) {
+        resetTestState();
+        saveSortPreference(option);
+        return loadSortPreference() === option;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 10: URL validation
+    await runProperty(
+      'Property 10: URL validation',
+      fc.string(),
+      function(url) {
+        var result = validateUrl(url);
+        var expected = url.startsWith('http://') || url.startsWith('https://');
+        return result === expected;
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 11: quick links round-trip
+    await runProperty(
+      'Property 11: quick links round-trip',
+      fc.tuple(
+        fc.string({ minLength: 1 }).filter(function(s) { return s.trim().length > 0; }),
+        fc.constantFrom('http://example.com', 'https://example.com')
+      ),
+      function(tuple) {
+        var label = tuple[0];
+        var url = tuple[1];
+        resetTestState();
+        addLink(label, url);
+        loadLinks();
+        return testState.links.some(function(l) {
+          return l.label === label.trim() && l.url === url;
+        });
+      }
+    );
+
+    // Feature: todo-life-dashboard, Property 12: theme round-trip
+    await runProperty(
+      'Property 12: theme round-trip',
+      fc.constantFrom('light', 'dark'),
+      function(theme) {
+        resetTestState();
+        applyTheme(theme);
+        return loadTheme() === theme;
+      }
+    );
+
+    uninstallMocks();
+    renderResults();
+  }
+
+  /* ============================================================
+     SECTION 5 — Render results
+     ============================================================ */
+
+  function renderResults() {
+    document.getElementById('running').style.display = 'none';
+
+    var passed = results.filter(function(r) { return r.pass; }).length;
+    var total = results.length;
+    var summaryEl = document.getElementById('summary');
+    summaryEl.style.display = 'block';
+    summaryEl.textContent = passed + ' / ' + total + ' properties passed';
+    summaryEl.style.color = passed === total ? '#155724' : '#721c24';
+
+    var container = document.getElementById('results');
+    results.forEach(function(r) {
+      var div = document.createElement('div');
+      div.className = 'result ' + (r.pass ? 'pass' : 'fail');
+
+      var badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = r.pass ? '✓ PASS' : '✗ FAIL';
+
+      var label = document.createElement('span');
+      label.textContent = r.label;
+
+      div.appendChild(badge);
+      div.appendChild(label);
+
+      if (!r.pass && r.detail) {
+        var detail = document.createElement('div');
+        detail.className = 'detail';
+        detail.textContent = r.detail;
+        div.appendChild(detail);
+      }
+
+      container.appendChild(div);
+    });
+  }
+
+  /* ============================================================
+     SECTION 6 — Entry point
+     ============================================================ */
+
+  // Wait for fast-check to load, then run
+  window.addEventListener('load', function() {
+    if (typeof fc === 'undefined') {
+      document.getElementById('running').textContent =
+        'ERROR: fast-check failed to load. Check your internet connection.';
+      return;
+    }
+    runAllTests().catch(function(err) {
+      document.getElementById('running').textContent = 'Unexpected error: ' + err.message;
+    });
+  });
+  </script>
+</body>
+</html>

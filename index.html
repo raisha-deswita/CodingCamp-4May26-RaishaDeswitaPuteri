@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Life Dashboard</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body data-theme="light">
+
+  <!-- Theme Toggle -->
+  <button id="theme-toggle" class="theme-toggle" aria-label="Toggle dark mode">🌙 Dark Mode</button>
+
+  <main class="dashboard">
+
+    <!-- Clock & Date -->
+    <section class="card clock-card" aria-label="Clock and date">
+      <div id="clock" class="clock-time" aria-live="polite">00:00:00</div>
+      <div id="date" class="clock-date" aria-live="polite">Loading…</div>
+    </section>
+
+    <!-- Greeting -->
+    <section class="card greeting-card" aria-label="Greeting">
+      <h2 id="greeting" class="greeting-text">Good morning</h2>
+      <div class="greeting-input-row">
+        <label for="name-input" class="sr-only">Your name</label>
+        <input
+          id="name-input"
+          type="text"
+          class="input"
+          placeholder="Enter your name…"
+          maxlength="50"
+          aria-label="Your name"
+        />
+        <button id="save-name-btn" class="btn btn-primary">Save</button>
+      </div>
+    </section>
+
+    <!-- Focus Timer -->
+    <section class="card timer-card" aria-label="Focus timer">
+      <h2 class="section-title">Focus Timer</h2>
+      <div id="timer-display" class="timer-display" aria-live="polite" aria-label="Timer display">25:00</div>
+      <div class="timer-controls">
+        <button id="start-btn" class="btn btn-primary">▶ Start</button>
+        <button id="stop-btn" class="btn btn-secondary">⏸ Stop</button>
+        <button id="reset-btn" class="btn btn-secondary">↺ Reset</button>
+      </div>
+      <div class="timer-duration-row">
+        <label for="duration-input" class="input-label">Duration (min):</label>
+        <input
+          id="duration-input"
+          type="number"
+          class="input input-small"
+          min="1"
+          max="120"
+          value="25"
+          aria-label="Timer duration in minutes"
+        />
+        <button id="save-duration-btn" class="btn btn-secondary">Set</button>
+      </div>
+      <p id="timer-error" class="error-msg" role="alert" aria-live="polite"></p>
+    </section>
+
+    <!-- To-Do List -->
+    <section class="card todo-card" aria-label="To-do list">
+      <h2 class="section-title">To-Do List</h2>
+      <div class="todo-input-row">
+        <label for="task-input" class="sr-only">New task</label>
+        <input
+          id="task-input"
+          type="text"
+          class="input"
+          placeholder="Add a new task…"
+          aria-label="New task name"
+        />
+        <button id="add-task-btn" class="btn btn-primary">Add</button>
+      </div>
+      <p id="task-error" class="error-msg" role="alert" aria-live="polite"></p>
+      <div class="todo-sort-row">
+        <label for="sort-select" class="input-label">Sort:</label>
+        <select id="sort-select" class="select" aria-label="Sort tasks">
+          <option value="default">Default</option>
+          <option value="alpha">A–Z</option>
+          <option value="completed-last">Completed last</option>
+        </select>
+      </div>
+      <ul id="task-list" class="task-list" aria-label="Task list" aria-live="polite"></ul>
+    </section>
+
+    <!-- Quick Links -->
+    <section class="card links-card" aria-label="Quick links">
+      <h2 class="section-title">Quick Links</h2>
+      <div class="links-input-group">
+        <label for="link-label-input" class="sr-only">Link label</label>
+        <input
+          id="link-label-input"
+          type="text"
+          class="input"
+          placeholder="Label…"
+          aria-label="Link label"
+        />
+        <label for="link-url-input" class="sr-only">Link URL</label>
+        <input
+          id="link-url-input"
+          type="url"
+          class="input"
+          placeholder="https://…"
+          aria-label="Link URL"
+        />
+        <button id="add-link-btn" class="btn btn-primary">Add</button>
+      </div>
+      <p id="link-error" class="error-msg" role="alert" aria-live="polite"></p>
+      <div id="links-list" class="links-list" aria-label="Quick links list" aria-live="polite"></div>
+    </section>
+
+  </main>
+
+  <script src="js/script.js"></script>
+</body>
+</html>
